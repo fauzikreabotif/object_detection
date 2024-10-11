@@ -8,7 +8,7 @@ Created on Mon Sep  9 12:55:41 2024
 import torch
 import torch.nn as nn
 
-def createLeakyReLU (negative_slope=0.01, inplace=True):
+def createLeakyReLU (negative_slope=0.01, inplace=False):
     '''
     This function creates a LeakyReLU activation function with the given negative slope and inplace parameters.
     '''
@@ -20,7 +20,7 @@ class SingleConv(nn.Module):
         self.conv = nn.Conv3d(in_channels, out_channels, kernel_size=kernel_size, 
                               stride=stride, padding=padding, bias=False)
         self.batchnorm = nn.BatchNorm3d(out_channels)
-        self.leaky_relu = nn.LeakyReLU(negative_slope=0.01, inplace=True)
+        self.leaky_relu = nn.LeakyReLU(negative_slope=0.01, inplace=False)
         
     def forward(self, x):
         x = self.conv(x)
@@ -31,8 +31,8 @@ class SingleConv(nn.Module):
 class DoubleConv(nn.Module):
     def __init__(self, in_channels, out_channels, stride = 1):
         super(DoubleConv, self).__init__()
-        self.SingleConv1 = SingleConv(in_channels, out_channels // 2, stride=stride)
-        self.SingleConv2 = SingleConv(out_channels // 2, out_channels)
+        self.SingleConv1 = SingleConv(in_channels, out_channels, stride=stride)
+        self.SingleConv2 = SingleConv(out_channels, out_channels)
 
     def forward(self, x):
         x = self.SingleConv1(x)
@@ -40,29 +40,28 @@ class DoubleConv(nn.Module):
         return x
 
 class ResNetBlock(nn.Module):
-    def __init__(self, in_channels, out_channels, stride = 1):
-        super(DoubleConv, self).__init__()
-        self.Conv1 = SingleConv(in_channels, out_channels // 2, stride=stride)
-        self.Conv2 = SingleConv(out_channels // 2, out_channels)
+    def __init__(self, in_channels, out_channels, stride=1):
+        super(ResNetBlock, self).__init__()
+        self.Conv1 = SingleConv(in_channels, out_channels, stride=stride)
+        self.Conv2 = SingleConv(out_channels, out_channels)
         self.Conv3 = SingleConv(out_channels, out_channels)
         self.non_linearity = createLeakyReLU()
         
     def forward(self, x):
-        out = self.conv1(x)
+        out = self.Conv1(x)
         residual = out
-        # residual block
-        out = self.conv2(out)
-        out = self.conv3(out)
+        # Residual block
+        out = self.Conv2(out)
+        out = self.Conv3(out)
         out += residual
         out = self.non_linearity(out)
         return out
-    
 
 class Encoder(nn.Module):
     def __init__(self, in_channels, out_channels, stride = 1):
         super(Encoder, self).__init__()
-        self.basic_module = DoubleConv(in_channels, out_channels, stride=stride)
-        # self.basic_module = ResNetBlock(in_channels, out_channels, stride=stride)
+        # self.basic_module = DoubleConv(in_channels, out_channels, stride=stride)
+        self.basic_module = ResNetBlock(in_channels, out_channels, stride=stride)
         
     def forward(self, x):
         x = self.basic_module(x)
@@ -81,20 +80,37 @@ class CNNBlock(nn.Module):
         x = self.leaky(x)
         return x
 
-class DetectionHead(nn.Module):
+
+class DetectionHead_T(nn.Module):
     def __init__(self, in_channels, out_channels):
-        super(DetectionHead, self).__init__()
+        super(DetectionHead_T, self).__init__()
         self.pred = nn.Sequential(
             CNNBlock(in_channels, in_channels),
             CNNBlock(in_channels, out_channels)
         )
         self.conv_confidence = nn.Conv3d(out_channels, 1 , kernel_size=1, bias=True)
-        self.conv_regression = nn.Conv3d(out_channels, 4, kernel_size=1, bias=True)
+        self.conv_regression = nn.Conv3d(out_channels, 6, kernel_size=1, bias=True)
 
     def forward(self, x):
         x = self.pred(x)
-        confidence = self.conv_confidence(x)
-        regression = self.conv_regression(x)
+        confidence = self.conv_confidence(x).reshape(x.shape[0], 1, x.shape[2], x.shape[3], x.shape[4]).permute(0, 2, 3, 4, 1).contiguous()  # (batch_size, 1)
+        
+        # Regression output (center_x, center_y, center_z, width, height, depth)
+        regression = self.conv_regression(x).reshape(x.shape[0], 6, x.shape[2], x.shape[3], x.shape[4]).permute(0, 2, 3, 4, 1).contiguous() # regression parameters  # (batch_size, 6)
+        
+        # Apply sigmoid for classification to keep them in [0, 1]
+        confidence = torch.sigmoid(confidence)
+        
+        # Apply sigmoid for center coordinates to keep them in [0, 1]
+        center = torch.sigmoid(regression[:, :, :, :, :3])
+        
+        # Apply softplus for size dimensions to ensure positive values
+        size = torch.exp(regression[:, :, :, :, 3:])
+        # size = torch.nn.functional.softplus(regression[:, :, :, :, 3:])
+        # size = regression[:, 3:, :, :, :]
+        # Concatenate center and size
+        regression = torch.cat([center, size], dim=4)
+        
         return confidence, regression
 
 class Model(nn.Module):
@@ -108,7 +124,8 @@ class Model(nn.Module):
         ])
         
         self.ScaleDetections = nn.ModuleList([
-            DetectionHead(512, 256)
+            DetectionHead_T(512, 256)
+            # DetectionHead_linier(512, 256)
         ])
 
     def forward(self, x):
@@ -123,13 +140,13 @@ class Model(nn.Module):
             
         return confidences, regressions
 
-# Example of how to create the model and move it to GPU (if available)
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-model = Model(1).to(device)
+# # Example of how to create the model and move it to GPU (if available)
+# device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+# model = Model(1).to(device)
 
-# Example input tensor (batch_size=1, channels=1, depth=64, height=64, width=64)
-input_tensor = torch.randn(1, 1, 96, 96, 96).to(device)
-confidences, regressions = model(input_tensor)
+# # Example input tensor (batch_size=1, channels=1, depth=64, height=64, width=64)
+# input_tensor = torch.randn(1, 1, 96, 96, 96).to(device)
+# confidences, regressions = model(input_tensor)
 
-print("Confidence shape:", confidences[0].shape)
-print("Regression shape:", regressions[0].shape)
+# print("Confidence shape:", confidences[0].shape)
+# print("Regression shape:", regressions[0].shape)

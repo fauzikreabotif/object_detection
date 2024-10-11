@@ -1,0 +1,29 @@
+# for python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# for PyTorch model
+*.pth
+*.onnx
+
+# for data
+*.txt
+*.csv
+*.json
+*.yml
+*.xlsx
+*.jpg
+*.png
+*.tif
+*.dcm
+*.raw
+*.mhd
+*.npy
+*.npz
+*.nii
+*.nii.gz
+
+*.yaml
+*.yml
+*.bash
