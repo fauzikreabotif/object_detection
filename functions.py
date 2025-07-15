@@ -127,7 +127,7 @@ def extract_real_center_from_mask(labeled_mask):
             # Append the result in (center_z, center_y, center_x, depth, height, width) format
             bounding_boxes.append((center_z, center_y, center_x, depth, height, width))
     
-    return bounding_boxes
+    return bounding_boxes, non_zero_labels
 
 
 def normalize_bounding_box_center(bbox, mask_shape):

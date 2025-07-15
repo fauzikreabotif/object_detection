@@ -64,7 +64,7 @@ def _create_voi_data_for_each_label_multilayers(org_volume, org_label, voi_size=
                           pad_width=pad_width,
                           mode='constant',
                           constant_values=0)
-    label_volume[label_volume > 0] = 1
+    # label_volume[label_volume > 0] = 1
 
     org_voi = _get_voi_array_from_padded_volume_multilayers(normalized_vol, gravities, voi_size)
     label_voi = _get_voi_array_from_padded_volume_multilayers(label_volume, gravities, voi_size)
@@ -92,7 +92,7 @@ def create_voi_data_multilayers(root_data, in_path_list_file_name, out_folder_na
     
     fold = os.path.splitext(os.path.basename(in_path_list_file_name))[0]
     
-    checkNcreateFolder(out_folder_name)  
+    # checkNcreateFolder(out_folder_name)  
     ch_n = len(value_ranges)
     # load case list
     in_path_list = []
@@ -100,8 +100,8 @@ def create_voi_data_multilayers(root_data, in_path_list_file_name, out_folder_na
         for line in fp:
             in_path_list.append(line.rstrip('\r\n'))
     
-    org_voi = np.empty([0, ch_n, voi_size, voi_size, voi_size])
-    label_voi = np.empty([0, 1, voi_size, voi_size, voi_size])
+    org_voi = np.empty([0, ch_n, voi_size, voi_size, voi_size]).astype(np.float32)
+    label_voi = np.empty([0, 1, voi_size, voi_size, voi_size]).astype(np.uint8)
     total_steps = len(in_path_list)
     for i, in_path in enumerate(in_path_list):
         # in_path = in_path_list[0]
@@ -109,8 +109,10 @@ def create_voi_data_multilayers(root_data, in_path_list_file_name, out_folder_na
         spaces = ' ' * (total_steps - i - 1)  # Fill the remaining spaces
         print(f'\r|{progress}{spaces}| {i+1}/{total_steps}', end='', flush=True)
            
-        in_volume_file_name = os.path.join(root_data, 'withouthead', in_path, "ori.mhd")
-        in_label_file_name = os.path.join(root_data, 'withouthead', in_path, "gt.mhd")
+        # in_volume_file_name = os.path.join(root_data, in_path, "ori.mhd")
+        # in_label_file_name = os.path.join(root_data, in_path, "gt.mhd")
+        in_volume_file_name = os.path.join(root_data, in_path, "iso_original.mhd")
+        in_label_file_name = os.path.join(root_data, in_path, "iso_bleeeding_label_adjusted.mhd")
 
         org_volume = io.imread(in_volume_file_name, plugin='simpleitk')
         org_label = io.imread(in_label_file_name, plugin='simpleitk')
@@ -130,8 +132,9 @@ def create_voi_data_multilayers(root_data, in_path_list_file_name, out_folder_na
                                                             voi_size)
         
         
-        label_voi = np.concatenate((label_voi, tmp_label), axis=0)
-        org_voi = np.concatenate((org_voi, tmp_fusion_voi), axis=0)
+        label_voi = np.concatenate((label_voi, tmp_label.astype(np.uint8)), axis=0)
+        org_voi = np.concatenate((org_voi, tmp_fusion_voi.astype(np.float32)), axis=0)
+        # print(org_voi.dtype)
         # print(np.shape(org_voi))
         del org_label, tmp_fusion_voi, tmp_label
         

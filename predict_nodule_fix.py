@@ -100,7 +100,7 @@ def extract_real_center_from_mask(labeled_mask):
             # Append the result in (center_z, center_y, center_x, depth, height, width) format
             bounding_boxes.append((center_z, center_y, center_x, depth, height, width))
     
-    return bounding_boxes
+    return bounding_boxes, non_zero_labels
 
 def normalize_bounding_box_center(bbox, mask_shape):
     """
@@ -595,10 +595,12 @@ def visualize_mask_and_bboxes_without_original(mask, bounding_boxes):
 os.chdir(r'D:\Repositories\yoloDet')
 # os.chdir('/mnt/d/Repositories/yoloDet')
 import model_scratch
+import model_transformer
+import model_scratch_ch_attention
 import data_augmentation
 
 root_data = r'D:\tmp\lung_cad_npz_data\LungCT_1mm_180913'
-root_output = r'\\192.168.10.21\home\bleeding_data_alanysis\yolobased\n_mix_c05p5_sgd_fix_scduler_aug1'
+root_output = r'\\192.168.10.21\home\bleeding_data_alanysis\yolobased\new_label_data\n_postitive_c05p5_sgd_aug4_e100_5075'
 # root_output = r'D:\Repositories\yoloDet\data'
 voi_size = 96
 half_width = int(voi_size*0.5)# // 2
@@ -610,6 +612,8 @@ basic_thres = 0.5
 in_channel_num = n_ch = len(in_value_range)
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 model = model_scratch.Model(in_channel_num).to(device)
+# model = model_scratch_ch_attention.Model(in_channel_num).to(device)
+# model = model_multiscales.Model(in_channel_num).to(device)
 model.load_state_dict(torch.load(join(root_output, "best_model.pth")))
 model.eval()
 
@@ -628,7 +632,7 @@ model.eval()
 # dimentions = []
 # for ik  in range(200):
 #     # ik = 3
-#     real_bbx = extract_real_center_from_mask(gt_tmp[ik][0]) # extract real box
+#     real_bbx, labels = extract_real_center_from_mask(gt_tmp[ik][0]) # extract real box
 #     normalized_center = [normalize_bounding_box_center(bbox, (96,96,96)) for bbox in real_bbx]
 #     gt_grid_pos,  gt_grid_cla= center_create_3d_grid_gt_separate(normalized_center, grid_size=12)
 
@@ -671,7 +675,7 @@ with open(join(root_data, 'LungCT_1mm_180913_test_LIDC_list.txt'), 'r') as fp:
 
 
 multi_classifications = []; multi_bboxes = []; multi_gt_bboxes = []; times = []
-for it, ids in enumerate(in_path_list[26:]):
+for it, ids in enumerate(in_path_list):
     print(it)
     # it = 0; ids = in_path_list[it]
     org_volume = io.imread(join(root_data, ids, 'original_iso1.0.mhd'), plugin='simpleitk')
@@ -682,8 +686,8 @@ for it, ids in enumerate(in_path_list[26:]):
     org_mask = post_process_lung_mask(org_mask>0, structure_size=5)
     
     t = time.time()
-    
-    gt_bbx = np.array(extract_real_center_from_mask(org_label))
+    gt_bbx, n_labels = extract_real_center_from_mask(org_label)
+    gt_bbx = np.array(gt_bbx)
     
     z, x, y = np.array(org_volume.shape)
     
@@ -835,29 +839,47 @@ plt.figure(figsize=(8, 6))
 
 # Plot the FROC curve: Sensitivity vs False Positive Rate
 # plt.plot(false_positive_rate_, sensitivity_,  linestyle='-', color='r', label='FROC Curve')
-plt.plot(false_positive_rate, sensitivity,  linestyle='-', color='b', label='FROC Curve')
+plt.plot(false_positive_rate[:1500], sensitivity[:1500],  linestyle='-', color='b', label='FROC Curve')
 # Label the axes
 plt.xlabel('False Positives per Case', fontsize=12)
 plt.ylabel('Sensitivity (True Positive Rate)', fontsize=12)
 plt.title('FROC Curve', fontsize=14)
 
-plt.ylim(0,1)
+# plt.ylim(0,1)
 plt.yticks(np.arange(0, 1, 0.1))
-plt.xlim(0,100)
-plt.xticks(np.arange(0, 500, 30))
+# plt.xlim(0,100)
+# plt.xticks(np.arange(0, 25, 5))
 # Display grid and legend
 plt.grid(True)
-plt.legend(['whole','only on lung'])
+plt.legend(['only on lung - modlR'])
 plt.show()
     
     
     
-# cc = np.load(r'\\192.168.10.21\home\bleeding_data_alanysis\yolobased\n_c05p5_sgd_fix_scduler\test.npz', allow_pickle = True)
+# cc = np.load(r'\\192.168.10.21\home\bleeding_data_alanysis\yolobased\new_label_data\n_postitive_c05p5_sgd_aug4_e100_5075\test_arealung_dilfill.npz', allow_pickle = True)
 # multi_classifications_ = cc['confidences']   ;  multi_bboxes_ = cc['bbox'] ; multi_gt_bboxes_ = cc['gt']
  
 # all_froc_thresholds_, sensitivity_, false_positive_rate_ = froc_curve_multiple(multi_bboxes_, multi_classifications_, multi_gt_bboxes_, iou_threshold=0.1)    
        
-    
+
+# plt.figure(figsize=(8, 6))
+
+# # Plot the FROC curve: Sensitivity vs False Positive Rate
+# plt.plot(false_positive_rate_[:1500], sensitivity_[:1500],  linestyle='-', color='r', label='FROC Curve')
+# plt.plot(false_positive_rate[:1500], sensitivity[:1500],  linestyle='-', color='b', label='FROC Curve')
+# # Label the axes
+# plt.xlabel('False Positives per Case', fontsize=12)
+# plt.ylabel('Sensitivity (True Positive Rate)', fontsize=12)
+# plt.title('FROC Curve', fontsize=14)
+
+# # plt.ylim(0,1)
+# plt.yticks(np.arange(0, 1, 0.1))
+# # plt.xlim(0,100)
+# # plt.xticks(np.arange(0, 25, 5))
+# # Display grid and legend
+# plt.grid(True)
+# plt.legend(['positive', 'mix'])
+# plt.show()   
     
     
     

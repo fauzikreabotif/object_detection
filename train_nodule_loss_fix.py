@@ -19,6 +19,8 @@ from torch.optim.lr_scheduler import StepLR
 from scipy.ndimage import find_objects
 from torch.optim.lr_scheduler import LambdaLR
 import gc
+from scipy.ndimage import label
+
 def extract_single_object_bbox(mask):
     # Find indices where the object is located (non-zero elements)
     object_voxels = np.argwhere(mask)
@@ -164,7 +166,10 @@ class Custom3DDatasetFromNumpy(Dataset):
         
         # Load the corresponding mask
         mask = self.mask_list[idx][0]  # Shape: [94, 94, 94], 0-> chennel
-
+        
+        # --->>>>   re-labelling    <<<<-------
+        structure = np.ones((3, 3, 3), dtype=int)
+        mask, num_label = label(mask.astype(np.uint8), structure)
         # Generate position and classification ground truth from the mask
 
         if np.sum(mask) == 0:  # Check if this is a negative sample (no object in the mask)
@@ -177,86 +182,13 @@ class Custom3DDatasetFromNumpy(Dataset):
             
             normalized_bboxes = [normalize_bounding_box_center(bbox, mask.shape) for bbox in real_bbx]  # Normalize bboxes
             position_gt, classification_gt = center_create_3d_grid_gt_separate(normalized_bboxes, grid_size=self.grid_size)  # Create ground truth
-
+                
         # Convert to torch tensors
         data_tensor = torch.tensor(data, dtype=torch.float32)  # Input data
         position_gt_tensor = torch.tensor(position_gt, dtype=torch.float32)  # Position ground truth
         classification_gt_tensor = torch.tensor(classification_gt, dtype=torch.float32)  # Classification ground truth
         
         return data_tensor, position_gt_tensor, classification_gt_tensor
-
-class Custom3DDatasetFromNumpy_augmentFly(Dataset):
-    def __init__(self, data_array, mask_list, grid_size=12, voi_size=32, augmentation_num=2, shift_max=16, do_zoom=False, do_rotation90=False):
-        """
-        Custom dataset to handle 3D inputs from a NumPy array and their corresponding masks with on-the-fly data augmentation.
-        
-        Args:
-            data_array: NumPy array of 3D input data (e.g., shape [100, 94, 94, 94]).
-            mask_list: List of corresponding 3D binary masks (one mask per input).
-            grid_size: Size of the grid for generating ground truth labels (e.g., 12 for 12x12x12).
-            voi_size: Size of the Volume of Interest (patch size) for augmentation.
-            augmentation_num: Number of augmentations per sample.
-            shift_max: Maximum shift value for augmentations.
-            do_zoom: Whether to apply zoom augmentation.
-            do_rotation90: Whether to apply 90-degree rotations.
-            do_big_aug: Whether to apply larger augmentations.
-        """
-        self.data_array = data_array  # Numpy array [100, 94, 94, 94]
-        self.mask_list = mask_list    # List of binary masks
-        self.grid_size = grid_size
-        self.voi_size = voi_size
-        self.augmentation_num = augmentation_num
-        self.shift_max = shift_max
-        self.do_zoom = do_zoom
-        self.do_rotation90 = do_rotation90
-
-    def __len__(self):
-        return len(self.data_array) * (1 + self.augmentation_num)
-
-    def __getitem__(self, idx):
-        # Load input data from the numpy array
-        # 1. Calculate which sample this index belongs to (original data or an augmentation)
-        lesion_idx = idx // (1 + self.augmentation_num)  # Index for the original sample
-        aug_idx = idx % (1 + self.augmentation_num)      # Index for the augmentation
-        
-        data = self.data_array[lesion_idx]  # Shape: [94, 94, 94]
-        mask = self.mask_list[lesion_idx]  # Shape: [94, 94, 94]
-
-        # Apply on-the-fly augmentation using get_data
-        augmented_data, augmented_mask = data_augmentation.get_data(
-            org_data=data[np.newaxis, :, :, :, :],  # Add a batch dimension
-            org_labels=mask[np.newaxis, : , :, :, :],  # Add batch and channel dimensions
-            voi_size=self.voi_size,
-            augmentation_num=self.augmentation_num,
-            shift_max=self.shift_max,
-            do_zoom=self.do_zoom,
-            do_rotation90=self.do_rotation90,
-            do_big_aug=False,
-            shuffle=False  # Shuffle not needed for single sample augmentation
-        )
-
-        # Remove batch dimension from augmented data and mask
-        data = augmented_data[aug_idx]  # Shape: [1, voi_size, voi_size, voi_size]
-        mask = augmented_mask[aug_idx][0]  # Shape: [ voi_size, voi_size, voi_size]
-
-        # Generate position and classification ground truth from the mask
-        if np.sum(mask) == 0:  # Check if this is a negative sample (no object in the mask)
-            # For negative samples, we set the ground truth tensors accordingly:
-            position_gt = np.zeros((self.grid_size, self.grid_size, self.grid_size, 6))  # All zeros for position
-            classification_gt = np.zeros((self.grid_size, self.grid_size, self.grid_size, 1))  # All zeros for classification
-        else:
-            # For positive samples (with objects):
-            real_bbx = extract_real_center_from_mask(mask)  # Extract bounding boxes
-            
-            normalized_bboxes = [normalize_bounding_box_center(bbox, mask.shape) for bbox in real_bbx]  # Normalize bboxes
-            position_gt, classification_gt = center_create_3d_grid_gt_separate(normalized_bboxes, grid_size=self.grid_size)  # Create ground truth
-
-        # Convert to torch tensors
-        data_tensor = torch.tensor(data, dtype=torch.float32)  # Input data
-        position_gt_tensor = torch.tensor(position_gt, dtype=torch.float32)  # Position ground truth
-        classification_gt_tensor = torch.tensor(classification_gt, dtype=torch.float32)  # Classification ground truth
-        
-        return data_tensor, mask, position_gt_tensor, classification_gt_tensor
 
 import pandas as pd
 
@@ -364,38 +296,39 @@ def compute_loss_yolo(predictions, targets):
 # os.chdir(r'D:\Repositories\yoloDet')
 import data_augmentation
 # os.chdir('/mnt/d/Repositories/yoloDet')
-import model_scratch
+# import model_scratch
+# import model_transformer
+import model_scratch_ch_attention
 
 
-# root_npz = r'D:\tmp\lung_cad_npz_data'
-# root_output = r'D:\Repositories\yoloDet\data'
+root_npz = r'D:\tmp\lung_cad_npz_data'
+root_output = r'D:\Repositories\yoloDet\model_scratch_ch_attention'
 
-root_npz = '/mnt/d/tmp/lung_cad_npz_data'
-root_output = '/mnt/d/Repositories/yoloDet/data'
+# root_npz = '/mnt/d/tmp/lung_cad_npz_data'
+# root_output = '/mnt/d/Repositories/yoloDet/data'
 
 # training_data_for_3d_unet_483_w128_aug0
 #training_mix_positive_negative
-# data_train = np.load(join(root_npz, 'training_mix_positive_negative.npz'))['data'].astype(np.float32)
-# # data_train = data_train[:,np.newaxis,...]
-# gt_train = np.load(join(root_npz, 'training_mix_positive_negative.npz'))['label'].astype(np.uint8)
-# # gt_train = gt_train[:,np.newaxis,...]
+# data_train = np.load(join(root_npz, 'training_data_for_3d_unet_483_w128_aug0.npz'))['data'].astype(np.float32)
+# data_train = data_train[:,np.newaxis,...]
+# gt_train = np.load(join(root_npz, 'training_data_for_3d_unet_483_w128_aug0.npz'))['label'].astype(np.uint8)
+# gt_train = gt_train[:,np.newaxis,...]
 
-# data_val = np.load(join(root_npz, 'validation_mix_positive_negative.npz'))['data'].astype(np.float32)
-# # data_val = data_val[:,np.newaxis,...]
-# gt_val = np.load(join(root_npz, 'validation_mix_positive_negative.npz'))['label'].astype(np.uint8)
+# data_val = np.load(join(root_npz, 'validation_data_for_3d_unet_60_w128_aug0.npz'))['data'].astype(np.float32)
+# data_val = data_val[:,np.newaxis,...]
+# gt_val = np.load(join(root_npz, 'validation_data_for_3d_unet_60_w128_aug0.npz'))['label'].astype(np.uint8)
 # gt_val = gt_val[:,np.newaxis,...]
 
-num_epochs = 100
-augmentation_num = 1
+num_epochs = 100 
+augmentation_num = 3
 voi_size = 96
 grid_size  = 12
 batch_size = 3
-patience = 10  # Stop if no improvement after 10 epochs
+patience = 100  # Stop if no improvement after 10 epochs
 
 in_channel_num = 1
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-model = model_scratch.Model(in_channel_num).to(device)
-
+model = model_scratch_ch_attention.Model(in_channel_num).to(device)
 # Define optimizer: Adam is a popular choice for deep learning tasks
 # optimizer = optim.Adam(model.parameters(), lr=0.0001)
 optimizer = optim.SGD(model.parameters(), lr=0.01, momentum=0.9, weight_decay=0.0005)
@@ -404,9 +337,9 @@ optimizer = optim.SGD(model.parameters(), lr=0.01, momentum=0.9, weight_decay=0.
 
 # Define the learning rate scheduler
 def lr_lambda(epoch):
-    if epoch < 50:
+    if epoch < 30: #50
         return 1.0  # Keep the learning rate as is (0.01)
-    elif epoch < 75:
+    elif epoch < 50: #75
         return 0.001 / 0.01  # Reduce the learning rate to 0.001
     else:
         return 0.0001 / 0.01  # Reduce the learning rate to 0.0001
@@ -427,9 +360,11 @@ for epoch in range(num_epochs):
     print(f"Epoch [{epoch}/{num_epochs}] ")
     # epoch=0
     # Set training dataset
-    data_tmp = np.load(join(root_npz, 'training_mix_positive_negative.npz'))['data'].astype(np.float32)
-    gt_tmp = np.load(join(root_npz, 'training_mix_positive_negative.npz'))['label'].astype(np.uint8)
-
+    data_tmp = np.load(join(root_npz, 'training_data_for_3d_unet_483_w128_aug0.npz'))['data'].astype(np.float32)
+    data_tmp = data_tmp[:,np.newaxis,...]
+    gt_tmp = np.load(join(root_npz, 'training_data_for_3d_unet_483_w128_aug0.npz'))['label'].astype(np.uint8)
+    gt_tmp = gt_tmp[:,np.newaxis,...]
+    
     augmented_data, augmented_label = data_augmentation.get_data(data_tmp,
                                    gt_tmp,
                                    voi_size = voi_size,
@@ -439,7 +374,7 @@ for epoch in range(num_epochs):
                                    do_rotation90=True,
                                    shuffle=True)
     augmented_data = augmented_data.astype(np.float32)
-    augmented_label = augmented_label>0.5
+    # augmented_label = augmented_label>0.5
     
     del data_tmp, gt_tmp
     
@@ -460,6 +395,7 @@ for epoch in range(num_epochs):
     model.train()
     
     for batch_idx, (data, label_position, label_classification) in enumerate(training_loader):
+        ccd = label_classification
         data = data.to(device)  # Send input data to device
         label_position = label_position.to(device)  # Send position labels to device [batch, 12, 12, 12, poss]
         label_classification = label_classification.to(device)  # Send classification labels to device
@@ -519,10 +455,10 @@ for epoch in range(num_epochs):
 
     # ============================================
     #=============   VALIDATING   =================
-    data_tmp = np.load(join(root_npz, 'validation_mix_positive_negative.npz'))['data'].astype(np.float32)
-    # data_tmp = data_tmp[:,np.newaxis,...]
-    gt_tmp = np.load(join(root_npz, 'validation_mix_positive_negative.npz'))['label'].astype(np.uint8)
-    # gt_tmp = gt_tmp[:,np.newaxis,...]
+    data_tmp = np.load(join(root_npz, 'validation_data_for_3d_unet_60_w128_aug0.npz'))['data'].astype(np.float32)
+    data_tmp = data_tmp[:,np.newaxis,...]
+    gt_tmp = np.load(join(root_npz, 'validation_data_for_3d_unet_60_w128_aug0.npz'))['label'].astype(np.uint8)
+    gt_tmp = gt_tmp[:,np.newaxis,...]
     
     augmented_data, augmented_label = data_augmentation.get_data(data_tmp,
                                    gt_tmp,
@@ -532,7 +468,7 @@ for epoch in range(num_epochs):
     augmented_data = augmented_data.astype(np.float32)
     augmented_label = augmented_label>0.5
     
-    del data_tmp, gt_tmp
+    # del data_tmp, gt_tmp
     
     validation_dataset = Custom3DDatasetFromNumpy(augmented_data, augmented_label, grid_size=grid_size)
     validation_loader = DataLoader(validation_dataset, batch_size=1, shuffle=False)

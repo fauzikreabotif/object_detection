@@ -60,9 +60,9 @@ def VOI_extraction(root_data, in_value_range, voi_size = 96, multi_negative = 3)
     negative_vois = []
 
     # Extract real centers of objects using extract_real_center_from_mask
-    obj_centers = extract_real_center_from_mask(org_label_padded)  # Use this function to get object centers
+    obj_centers, labels = extract_real_center_from_mask(org_label_padded)  # Use this function to get object centers
 
-    for center in obj_centers:
+    for center, n_l in zip(obj_centers,labels):
         cz, cy, cx, depth, height, width = center  # Unpack center coordinates and dimensions
         positive_voi = normalized_volume_padded[:, int(cz-half_width):int(cz+half_width), 
                                           int(cy-half_width):int(cy+half_width), 
@@ -72,7 +72,8 @@ def VOI_extraction(root_data, in_value_range, voi_size = 96, multi_negative = 3)
         positive_gt = org_label_padded[int(cz-half_width):int(cz+half_width), 
                                           int(cy-half_width):int(cy+half_width), 
                                           int(cx-half_width):int(cx+half_width)]
-        positive_gts.append(positive_gt)
+        # positive_gts.append(positive_gt==n_l)
+        positive_gts.append(positive_gt) #default
         
     # Extract negative VOIs (random locations inside lung mask, avoiding objects)
     num_objects = len(obj_centers)
@@ -124,9 +125,9 @@ with open(join(path_output, 'LungCT_1mm_180913_validation_LIDC_list.txt'), 'r') 
     for line in fp:
         validation_list.append(line.rstrip('\r\n'))
 
-for ti in range(len(train_list[269:])): #268--fail
+for ti in range(len(train_list)): #268--fail
     # time.sleep(1)  # Simulating a time-consuming process
-    print_progress_bar(ti, len(train_list[269:]))
+    print_progress_bar(ti, len(train_list))
     # extract npz for training
     # ti = 0
     path_data = join(root_data, train_list[ti])
@@ -175,7 +176,27 @@ for ti in range(len(validation_list)):
 
 
 
+#=========  code for augmenting the validation voi  ===========
+# =============================================================
+import os 
+import numpy as np
+os.chdir (r'D:\Repositories\yoloDet')
+from create_voi_for_bleeding_det import create_voi_data_multilayers
+from data_augmentation import get_data
 
+add_valdata = r'D:\LIDC-IDRI_Data\combined_oneNPZ\validation_data_for_3d_unet_60_w128_aug0.npz' 
+data = np.load(add_valdata)
+
+org_data, org_labels = get_data(data['data'][:,np.newaxis,...], data['label'][:,np.newaxis,...], voi_size=96, augmentation_num=4,
+          shift_max=16, do_zoom=False, do_rotation90=True,
+          do_big_aug=False, shuffle=True)
+
+org_data = org_data.astype(np.float32)[:,0,:,:,:]
+org_labels = org_labels.astype(np.uint8)[:,0,:,:,:]
+
+np.savez_compressed(r'D:\LIDC-IDRI_Data\combined_oneNPZ\validation_data_for_3d_unet_60_w96_aug4.npz',
+                    data=org_data,
+                    label=org_labels)
 
 
 
