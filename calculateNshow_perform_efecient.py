@@ -679,14 +679,17 @@ def visualize_clusters(boxes, labels):
     plt.show()
 
 
-os.chdir(r'D:\RIZKI\CHIBA\CAMPUS\Bleeding\paper2')
-import FROCextraxExcel
+# os.chdir(r'D:\RIZKI\CHIBA\CAMPUS\Bleeding\paper2')
+# import FROCextraxExcel
 ranges = range(750,3000)
 
-data_npz = 'D:\Bleeding_DATA\split_withouthead'
+# data_npz = 'D:\Bleeding_DATA\split_withouthead'
 # addr = r'\\192.168.10.21\home\bleeding_data_alanysis\yolobased\real_bleeding_experiments\anedet_anchor\yoloV3_1263'
-addr = r'D:\Bleeding_experiment_ObjDet\experiments\medmodel'
-root_data = r'D:\Bleeding_DATA\withouthead'
+# addr = r'D:\Bleeding_experiment_ObjDet\experiments\medmodel\v2'
+# root_data = r'D:\Bleeding_DATA\withouthead'
+data_npz = '/mnt/d/Bleeding_DATA/split_withouthead'
+addr = '/mnt/d/Bleeding_experiment_ObjDet/experiments/anedet_e100_sc_exp_fullAggreEnd369'
+root_data = '/mnt/d/Bleeding_DATA/withouthead'
 root_multi = r''
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 step_num = 0.1
@@ -696,7 +699,7 @@ src_sensitivity = []
 out_data = []
 dats = range(1,2)
 # dats = [1]
-n_model = 'last_shift48_voipad' # best | last
+n_model = 'last_0.7_test_withoutnms_wsl.pkl' # best | last
 mode_ = 'test'; val_list = [0, 6, 1, 2, 3, 4, 5]
 n_ch = 3
 times = []
@@ -707,7 +710,7 @@ for i in dats:
     # cc = np.load(path_i , allow_pickle = True)
     # multi_classifications_ = cc['confidences']   ;  multi_bboxes_ = cc['bbox'] ; multi_gt_bboxes_ = cc['gt']
     
-    path_i = join(addr, 'test'+str(i), n_model+'_0.7_'+mode_+'_withoutnms_wsl.pkl')
+    path_i = join(addr, 'test'+str(i), n_model)
     with open(path_i, 'rb') as f:
         cc = pickle.load(f)
     multi_classifications_ = [np.array(i).astype(np.float16) for i in cc['confidences']]
@@ -882,10 +885,10 @@ for i in dats:
         
     # calculate_fp_due_to_multiple_tp(multi_bboxes_cor, multi_classifications, gt_masks_all, gt_radii_all)
     
-    # all_froc_thresholds, sensitivity, false_positive_rate = froc_curve_custom_gpu(multi_bboxes_cor, multi_classifications, gt_masks_all, gt_radii_all)
-    all_froc_thresholds, sensitivity, false_positive_rate = FROCextraxExcel.froc_curve_custom_gpu(
-        multi_bboxes_cor, multi_classifications, gt_masks_all, gt_radii_all, 
-        output_excel = join(addr,f'test{i}', 'allcandidate.xlsx'))
+    all_froc_thresholds, sensitivity, false_positive_rate = froc_curve_custom_gpu(multi_bboxes_cor, multi_classifications, gt_masks_all, gt_radii_all)
+    # all_froc_thresholds, sensitivity, false_positive_rate = FROCextraxExcel.froc_curve_custom_gpu(
+    #     multi_bboxes_cor, multi_classifications, gt_masks_all, gt_radii_all, 
+    #     output_excel = join(addr,f'test{i}', 'allcandidate.xlsx'))
     
     # all_froc_thresholds, sensitivity, false_positive_rate = froc_curve_custom_gpu_ignoringFPonTP(multi_bboxes_cor, multi_classifications, gt_masks_all, gt_radii_all)
     # plt.plot(false_positive_rate, sensitivity)
@@ -910,44 +913,44 @@ for c in range(len(src_fps)):
 ax.set_xlabel('Number of false positives [/case]', fontsize=12)
 ax.set_ylabel('Sensitivity [%]', fontsize=12)
 ax.legend([ 'f_1', 'f_2', 'f_3', 'f_4', 'f_5', 'f_6'],loc="lower right")
-plt.yticks(np.arange(0, 110, 10))
-plt.xticks(np.arange(0, 800, 100))
+# plt.yticks(np.arange(0, 110, 10))
+# plt.xticks(np.arange(0, 800, 100))
 ax.grid()
 # plt.xlim(0,500)
 # plt.ylim(20,90)
 fig.set_dpi(160)
 plt.show()
 
-dst_fps = np.arange(0, max_fps + step_num, step_num)
-out_data.append(list(dst_fps))
-for i in range(len(dats)):
-    dst_sensitivity = np.interp(dst_fps, src_fps[i], src_sensitivity[i])
-    out_data.append(list(dst_sensitivity))
+# dst_fps = np.arange(0, max_fps + step_num, step_num)
+# out_data.append(list(dst_fps))
+# for i in range(len(dats)):
+#     dst_sensitivity = np.interp(dst_fps, src_fps[i], src_sensitivity[i])
+#     out_data.append(list(dst_sensitivity))
 
-outdata = np.array(out_data[1:])
-dst_sc_exp_95s_aspp369_fp = dst_fps.copy()
-avr_sc_exp_95s_aspp369_fp = np.average(outdata, axis = 0)
-arr_sc_exp_95s_aspp369_fp = np.std(outdata, axis = 0)
+# outdata = np.array(out_data[1:])
+# dst_sc_exp_95s_aspp369_fp = dst_fps.copy()
+# avr_sc_exp_95s_aspp369_fp = np.average(outdata, axis = 0)
+# arr_sc_exp_95s_aspp369_fp = np.std(outdata, axis = 0)
 
-fig, ax = plt.subplots(1)
-# ax.plot(dst_fps_val1, avr_v1, 'r-')
-ax.plot(dst_sc_exp_95s_aspp369_fp, avr_sc_exp_95s_aspp369_fp*100, 'k-')
-ax.plot(dst_sc_exp_95s_aspp369_fp_sf80, avr_sc_exp_95s_aspp369_fp_sf80*100, 'b-')
-# ax.plot(dst_sc_exp_95s_aspp123_s5_mo_nms, avr_sc_exp_95s_aspp123_s5_mo_nms*100, 'b-')
-# ax.plot(dst_sc_exp_95s_aspp369_s5_mo_nms, avr_sc_exp_95s_aspp369_s5_mo_nms*100, 'g-')
-# ax.plot(dst_sc_exp_95s_aspp369_s5_mo03_nms, avr_sc_exp_95s_aspp369_s5_mo03_nms*100, 'g-')
+# fig, ax = plt.subplots(1)
+# # ax.plot(dst_fps_val1, avr_v1, 'r-')
+# ax.plot(dst_sc_exp_95s_aspp369_fp, avr_sc_exp_95s_aspp369_fp*100, 'k-')
+# ax.plot(dst_sc_exp_95s_aspp369_fp_sf80, avr_sc_exp_95s_aspp369_fp_sf80*100, 'b-')
+# # ax.plot(dst_sc_exp_95s_aspp123_s5_mo_nms, avr_sc_exp_95s_aspp123_s5_mo_nms*100, 'b-')
+# # ax.plot(dst_sc_exp_95s_aspp369_s5_mo_nms, avr_sc_exp_95s_aspp369_s5_mo_nms*100, 'g-')
+# # ax.plot(dst_sc_exp_95s_aspp369_s5_mo03_nms, avr_sc_exp_95s_aspp369_s5_mo03_nms*100, 'g-')
 
 
-ax.set_xlabel('Number of false positives [/case]', fontsize=12)
-ax.set_ylabel('Sensitivity [%]', fontsize=12)
-ax.legend([ '48 or half','16', '3D object detection + ASPP', 'annedetASPP Small-LargeFOV+FPred', 'annedetASPP_s5L20', 'annedetASPP_gbm10'],loc="lower right")
-plt.yticks(np.arange(0, 110, 10))
-plt.xticks(np.arange(0, 650, 50))
-plt.ylim(0,100)
-plt.xlim(0,650)
-ax.grid()
-fig.set_dpi(160)
-plt.show()
+# ax.set_xlabel('Number of false positives [/case]', fontsize=12)
+# ax.set_ylabel('Sensitivity [%]', fontsize=12)
+# ax.legend([ '48 or half','16', '3D object detection + ASPP', 'annedetASPP Small-LargeFOV+FPred', 'annedetASPP_s5L20', 'annedetASPP_gbm10'],loc="lower right")
+# plt.yticks(np.arange(0, 110, 10))
+# plt.xticks(np.arange(0, 650, 50))
+# plt.ylim(0,100)
+# plt.xlim(0,650)
+# ax.grid()
+# fig.set_dpi(160)
+# plt.show()
 
 
 

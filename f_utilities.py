@@ -16,6 +16,16 @@ from scipy.ndimage import find_objects
 from scipy.ndimage import binary_dilation, binary_fill_holes
 from skimage.morphology import ball
 from torch.utils.data import Dataset
+import matplotlib.cm as cm
+from skimage.transform import resize
+from sklearn.neighbors import NearestNeighbors
+from sklearn.cluster import DBSCAN
+
+def get_voxel_spacing_from_mhd(mhd_file_name):
+    reader = sitk.ImageFileReader()
+    reader.SetFileName(mhd_file_name)
+    reader.ReadImageInformation()
+    return reader.GetSpacing()
 
 def extract_real_center_from_mask(labeled_mask):
     """
@@ -58,7 +68,7 @@ def extract_real_center_from_mask(labeled_mask):
             # Append the result in (center_z, center_y, center_x, depth, height, width) format
             bounding_boxes.append((center_z, center_y, center_x, depth, height, width))
     
-    return bounding_boxes
+    return bounding_boxes, non_zero_labels
 
 def normalize_bounding_box_center(bbox, mask_shape):
     """
@@ -229,6 +239,46 @@ def reverse_3d_grid_to_real_bboxes(position_gt, classification_gt, grid_size=12,
     
     return bboxes, confidences
 
+
+def reverse_3d_grid_to_real_bboxes_uncertain(position_gt, classification_gt, logvars, grid_size=12, mask_shape=(96, 96, 96)):
+    """
+    Convert the 3D grid back into a list of real bounding boxes.
+    
+    Args:
+        position_gt: Ground truth tensor of size (grid_size, grid_size, grid_size, 6) with 
+                     normalized center coordinates and dimensions.
+        classification_gt: Ground truth tensor of size (grid_size, grid_size, grid_size, 1) indicating object existence.
+        grid_size: Number of cells in each dimension (e.g., 12 for a 12x12x12 grid).
+        mask_shape: The shape of the original mask (depth, height, width) before normalization.
+        
+    Returns:
+        A list of real bounding boxes in the format [(center_z, center_y, center_x, depth, height, width)].
+    """
+    bboxes = []
+    confidences = []
+    std_boxes = []
+    # Iterate through the grid cells
+    for z in range(grid_size):
+        for y in range(grid_size):
+            for x in range(grid_size):
+                # Check if there is an object in the current grid cell
+                if classification_gt[z, y, x, 0] >0:
+                    # Extract normalized center and dimensions from position_gt
+                    norm_center_z, norm_center_y, norm_center_x, norm_depth, norm_height, norm_width = position_gt[z, y, x]
+                    
+                    # Denormalize the bounding box
+                    bbox = denormalize_bounding_box_center(
+                        (norm_center_z, norm_center_y, norm_center_x, norm_depth, norm_height, norm_width),
+                        mask_shape
+                    )
+                    
+                    # Append the denormalized bounding box to the list
+                    bboxes.append(bbox)
+                    confidences.append(classification_gt[z, y, x, 0])
+                    std_boxes.append(logvars[z, y, x, :])
+    
+    return bboxes, confidences, std_boxes
+
 def convert_center_to_corners(bbox):
     """
     Convert 3D bounding box from center format to corner format.
@@ -247,6 +297,26 @@ def convert_center_to_corners(bbox):
     xmin = center_x - width / 2
     xmax = center_x + width / 2
     return zmin, ymin, xmin, zmax, ymax, xmax
+
+def convert_corners_to_center(bbox):
+    """
+    Convert 3D bounding box from corner format to center format.
+    
+    Args:
+        bbox (tuple): A bounding box in (zmin, ymin, xmin, zmax, ymax, xmax) format.
+        
+    Returns:
+        A tuple in (center_z, center_y, center_x, depth, height, width) format.
+    """
+    zmin, ymin, xmin, zmax, ymax, xmax = bbox
+    center_z = (zmin + zmax) / 2
+    center_y = (ymin + ymax) / 2
+    center_x = (xmin + xmax) / 2
+    depth = zmax - zmin
+    height = ymax - ymin
+    width = xmax - xmin
+    return center_z, center_y, center_x, depth, height, width
+
 
 def compute_iou_3d(box1, box2):
     """
@@ -287,16 +357,45 @@ def compute_iou_3d(box1, box2):
     
     return iou
 
-
-def compute_iou_matrix(bboxes):
-    # Vectorized computation for all pairs of IoU values between bounding boxes
-    num_boxes = len(bboxes)
-    iou_matrix = np.zeros((num_boxes, num_boxes), dtype=np.float32)
-    for i in range(num_boxes):
-        for j in range(i + 1, num_boxes):
-            iou_matrix[i, j] = compute_iou_3d(bboxes[i], bboxes[j])
-            iou_matrix[j, i] = iou_matrix[i, j]  # Symmetric IoU matrix
-    return iou_matrix
+def nms_3d(bboxes, confidences, iou_threshold=0.5):
+    """
+    Perform Non-Maximum Suppression (NMS) on 3D bounding boxes.
+    
+    Args:
+        bboxes (list): List of bounding boxes in (center_z, center_y, center_x, depth, height, width) format.
+        confidences (list): List of confidence scores for each bounding box.
+        iou_threshold (float): IoU threshold for suppression.
+        
+    Returns:
+        List of indices of bounding boxes to keep after NMS.
+    """
+    # Convert bounding boxes to corner format
+    bboxes_corners = [convert_center_to_corners(bbox) for bbox in bboxes]
+    
+    # Sort the bounding boxes by confidence scores in descending order
+    sorted_indices = np.argsort(confidences)[::-1]
+    
+    selected_indices = []
+    
+    while len(sorted_indices) > 0:
+        # Select the box with the highest confidence
+        current_idx = sorted_indices[0]
+        selected_indices.append(current_idx)
+        
+        # Remove the current box from the list
+        sorted_indices = sorted_indices[1:]
+        
+        # Filter out boxes that have a high IoU with the current box
+        keep_indices = []
+        for idx in sorted_indices:
+            iou = compute_iou_3d(bboxes_corners[current_idx], bboxes_corners[idx])
+            if iou < iou_threshold:
+                keep_indices.append(idx)
+        
+        # Update the sorted indices with the boxes that passed the IoU threshold
+        sorted_indices = np.array(keep_indices)
+    
+    return selected_indices
 
 def nms_3d_optimized_GPU(bboxes, confidences, iou_threshold=0.5):
     """
@@ -579,3 +678,430 @@ class Custom3DDatasetFromNumpy_multiscale_anchor(Dataset):
         
         return data_tensor, position_gt_tensors, classification_gt_tensors
 
+
+#=================================================
+#==============   FP reduction   =================
+#=================================================
+
+def remove_small_boxes(boxes, scores, min_size=5):
+    """
+    Remove small boxes based on a minimum size threshold.
+
+    Args:
+        boxes (np.ndarray): Bounding boxes of shape [N, 6] in (cx, cy, cz, dx, dy, dz) format.
+        scores (np.ndarray): Confidence scores of shape [N].
+        min_size (float): Minimum size for (dx, dy, dz). Boxes smaller than this in any dimension are removed.
+
+    Returns:
+        tuple: Filtered (boxes, scores).
+    """
+    # Compute sizes along each dimension
+    sizes = boxes[:, 3:]  # Extract dx, dy, dz
+
+    # Check if any dimension is smaller than the threshold
+    valid_mask = np.all(sizes >= min_size, axis=1)
+
+    return boxes[valid_mask], scores[valid_mask]
+
+def remove_large_boxes(boxes, scores, max_size=60):
+    """
+    Remove small boxes based on a minimum size threshold.
+
+    Args:
+        boxes (np.ndarray): Bounding boxes of shape [N, 6] in (cx, cy, cz, dx, dy, dz) format.
+        scores (np.ndarray): Confidence scores of shape [N].
+        min_size (float): Minimum size for (dx, dy, dz). Boxes smaller than this in any dimension are removed.
+
+    Returns:
+        tuple: Filtered (boxes, scores).
+    """
+    # Compute sizes along each dimension
+    sizes = boxes[:, 3:]  # Extract dx, dy, dz
+
+    # Check if any dimension is smaller than the threshold
+    valid_mask = np.all(sizes <= max_size, axis=1)
+
+    return boxes[valid_mask], scores[valid_mask]
+
+def auto_tune_eps(box_centers, k=5, percentile=50):
+    """
+    Automatically tune the eps parameter for DBSCAN based on distances between centers.
+    
+    Args:
+        box_centers (np.ndarray): Array of shape (N, 6) in [cx, cy, cz, w, h, d] format.
+        k (int): Number of neighbors to consider.
+        percentile (float): Percentile of distance distribution to use as eps.
+
+    Returns:
+        float: Estimated eps value.
+    """
+    if box_centers.shape[1] != 6:
+        raise ValueError("Expected box_centers to be of shape (N, 6) with format [cx, cy, cz, w, h, d].")
+
+    centers_only = box_centers[:, :3]  # Extract [cx, cy, cz] only
+
+    # Compute k-nearest neighbor distances
+    nbrs = NearestNeighbors(n_neighbors=k+1).fit(centers_only)
+    distances, _ = nbrs.kneighbors(centers_only)
+
+    kth_distances = distances[:, k]  # Distance to the k-th nearest neighbor
+    eps = np.percentile(kth_distances, percentile)
+
+    return eps
+
+def remove_n_merge_fp_with_dbscan_v2(boxes, probs, eps=1.0, min_samples=2, merge_mode="outer"):
+    """
+    Merge overlapping boxes using DBSCAN clustering.
+
+    Args:
+        boxes (ndarray): (N, 6) boxes in [cx, cy, cz, w, h, d] format
+        probs (ndarray): (N,) confidence scores
+        eps (float): DBSCAN clustering radius
+        min_samples (int): Minimum samples for a core point in DBSCAN
+        merge_mode (str): 'outer' for enclosing box, 'average' for mean center and size
+
+    Returns:
+        merged_boxes (ndarray): (M, 6) merged boxes
+        merged_probs (ndarray): (M,) merged confidence scores
+    """
+    centers = boxes[:, :3]  # Only use center coordinates for clustering
+    db = DBSCAN(eps=eps, min_samples=min_samples).fit(centers)
+    labels = db.labels_
+
+    merged_boxes = []
+    merged_probs = []
+
+    # Keep noise boxes (label == -1) as-is
+    noise_indices = np.where(labels == -1)[0]
+    merged_boxes.extend(boxes[noise_indices])
+    merged_probs.extend(probs[noise_indices])
+
+    # Process each cluster (excluding noise)
+    for label in set(labels):
+        if label == -1:
+            continue
+
+        cluster_indices = np.where(labels == label)[0]
+        cluster_boxes = boxes[cluster_indices]
+        cluster_probs = probs[cluster_indices]
+
+        if merge_mode == "outer":
+            # Convert to corner format
+            corners = np.zeros((len(cluster_boxes), 6))
+            corners[:, :3] = cluster_boxes[:, :3] - cluster_boxes[:, 3:] / 2  # xmin
+            corners[:, 3:] = cluster_boxes[:, :3] + cluster_boxes[:, 3:] / 2  # xmax
+
+            merged_box = np.zeros(6)
+            merged_box[:3] = np.min(corners[:, :3], axis=0)
+            merged_box[3:] = np.max(corners[:, 3:], axis=0)
+
+            # Back to center-size format
+            merged_center = (merged_box[:3] + merged_box[3:]) / 2
+            merged_size = merged_box[3:] - merged_box[:3]
+            merged_box = np.concatenate([merged_center, merged_size])
+
+        elif merge_mode == "average":
+            merged_center = np.mean(cluster_boxes[:, :3], axis=0)
+            merged_size = np.mean(cluster_boxes[:, 3:], axis=0)
+            merged_box = np.concatenate([merged_center, merged_size])
+
+        else:
+            raise ValueError(f"Invalid merge_mode: {merge_mode}. Use 'outer' or 'average'.")
+
+        merged_prob = np.max(cluster_probs)  # or np.mean if you prefer averaging
+        merged_boxes.append(merged_box)
+        merged_probs.append(merged_prob)
+
+    return np.array(merged_boxes), np.array(merged_probs)
+
+
+#=================================================
+#==============   Visualization  =================
+#=================================================
+
+import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+def rescale_box_center_size(boxes, original_shape, new_shape):
+    """
+    Rescale box centers and sizes when the image is zoomed or shrunk.
+
+    Parameters:
+        boxes (ndarray): shape (N, 6), each box as (cz, cx, cy, dz, dx, dy).
+        original_shape (array-like): (D, H, W) of the original image.
+        new_shape (array-like): (D, H, W) of the resized image.
+
+    Returns:
+        ndarray: rescaled boxes, shape (N, 6).
+    """
+    original_shape = np.array(original_shape, dtype=np.float32)
+    new_shape = np.array(new_shape, dtype=np.float32)
+
+    scale_factors = new_shape / original_shape  # (D, H, W)
+
+    boxes = np.asarray(boxes, dtype=np.float32)
+    if boxes.ndim == 1:
+        boxes = boxes[None, :]  # make it (1,6)
+
+    centers = boxes[:, :3] * scale_factors  # rescale (cz, cx, cy)
+    sizes = boxes[:, 3:] * scale_factors    # rescale (dz, dx, dy)
+
+    return np.hstack([centers, sizes])
+
+def resize_ct_and_boxes_to_target(ct, boxes, target_shape):
+    """
+    Resize 3D CT image to a target shape, and scale bounding boxes accordingly.
+    
+    Parameters:
+        ct: ndarray, shape (D, H, W)
+        boxes: list of [zmin, ymin, xmin, zmax, ymax, xmax]
+        target_shape: tuple of ints, desired shape (D', H', W')
+
+    Returns:
+        resized_ct: ndarray, shape target_shape
+        resized_boxes: list of resized bounding boxes
+    """
+    original_shape = ct.shape  # (D, H, W)
+    scale_factors = [t / o for t, o in zip(target_shape, original_shape)]  # [scale_z, scale_y, scale_x]
+
+    # Resize image with linear interpolation
+    ct_resized = resize(ct, target_shape, order=1, mode='edge', anti_aliasing=True, preserve_range=True)
+
+    # Resize boxes
+    resized_boxes = []
+    for b in boxes:
+        zmin, ymin, xmin, zmax, ymax, xmax = b
+        zmin = zmin * scale_factors[0]
+        ymin = ymin * scale_factors[1]
+        xmin = xmin * scale_factors[2]
+        zmax = zmax * scale_factors[0]
+        ymax = ymax * scale_factors[1]
+        xmax = xmax * scale_factors[2]
+        resized_boxes.append([zmin, ymin, xmin, zmax, ymax, xmax])
+
+    return ct_resized.astype(ct.dtype), resized_boxes
+
+
+def downsample_mask_and_bboxes(labeled_mask, bounding_boxes, downsample_factor=2):
+    """
+    Downsample a 3D labeled mask and adjust the bounding boxes accordingly.
+    
+    Args:
+        labeled_mask (np.ndarray): The 3D mask to be downsampled.
+        bounding_boxes (list): List of bounding boxes in (center_z, center_y, center_x, depth, height, width) format.
+        downsample_factor (int): The factor by which to downsample the mask.
+        
+    Returns:
+        np.ndarray: The downsampled mask.
+        list: Adjusted bounding boxes based on the downsampled mask.
+    """
+    # Downsample the mask by taking every nth element in each dimension
+    mask_downsampled = labeled_mask[::downsample_factor, ::downsample_factor, ::downsample_factor]
+    
+    # Adjust bounding boxes to account for downsampling
+    adjusted_bboxes = []
+    for bbox in bounding_boxes:
+        center_z, center_y, center_x, depth, height, width = bbox
+
+        # Scale the center and dimensions by the downsampling factor
+        adjusted_center_z = center_z / downsample_factor
+        adjusted_center_y = center_y / downsample_factor
+        adjusted_center_x = center_x / downsample_factor
+
+        adjusted_depth = depth / downsample_factor
+        adjusted_height = height / downsample_factor
+        adjusted_width = width / downsample_factor
+
+        adjusted_bboxes.append((
+            adjusted_center_z, adjusted_center_y, adjusted_center_x,
+            adjusted_depth, adjusted_height, adjusted_width
+        ))
+
+    return mask_downsampled, adjusted_bboxes
+
+from mayavi import mlab
+
+def visualize_mask_and_bboxes(original_image, mask_image, bounding_boxes, xyz = False):
+    """
+    Visualize 3D mask, bounding boxes, and a single slice (axial, sagittal, or coronal) 
+    from the original image.
+    
+    Args:
+        original_image (numpy array): 3D original image.
+        mask_image (numpy array): 3D binary mask where non-zero values represent the region of interest.
+        bounding_boxes (list of tuples): List of bounding boxes, where each box is defined by
+                                          (xmin, ymin, zmin, xmax, ymax, zmax).
+    """
+    CTs = (original_image*255).astype(np.uint8)
+    # Step 1: Visualize the 3D mask
+    mlab.figure(bgcolor=(1, 1, 1))  # Set background to white for better visibility
+    mlab.contour3d(mask_image.astype(np.uint8), contours=[0.5], color=(0, 0, 1), opacity=0.3)  # Blue mask
+
+    # Step 2: Visualize the bounding boxes
+    for bbox in bounding_boxes:
+        xmin, ymin, zmin, xmax, ymax, zmax = bbox
+
+        # Get the corners of the bounding box
+        corners = np.array([
+            [xmin, ymin, zmin], [xmin, ymax, zmin], [xmax, ymin, zmin], [xmax, ymax, zmin],
+            [xmin, ymin, zmax], [xmin, ymax, zmax], [xmax, ymin, zmax], [xmax, ymax, zmax]
+        ])
+
+        # Define the edges between the corners
+        edges = [
+            (0, 1), (1, 3), (3, 2), (2, 0),  # Bottom square
+            (4, 5), (5, 7), (7, 6), (6, 4),  # Top square
+            (0, 4), (1, 5), (2, 6), (3, 7)   # Side edges
+        ]
+
+        # Draw the edges of the bounding box
+        for edge in edges:
+            start, end = corners[edge[0]], corners[edge[1]]
+            mlab.plot3d([start[0], end[0]], [start[1], end[1]], [start[2], end[2]], color=(1, 0, 0), tube_radius=0.5)
+
+    x,y,z = CTs.shape
+    if xyz == True :
+        mlab.volume_slice(CTs, plane_orientation='x_axes', slice_index=round(x/2), colormap='gray')
+        mlab.volume_slice(CTs, plane_orientation='y_axes', slice_index=round(y/2), colormap='gray')
+        mlab.volume_slice(CTs, plane_orientation='z_axes', slice_index=round(z/2), colormap='gray')
+    # Position the scan upright, 
+    # so the head of the patient would be at the top facing the camera
+    
+    mlab.zlabel('Z'); mlab.xlabel('X'); mlab.ylabel('Y')
+    
+def visualize_mask_and_bboxes_without_original(mask, bounding_boxes):
+    """
+    Visualize 3D mask and bounding boxes using Mayavi.
+    
+    Args:
+        mask (numpy array): 3D binary mask where non-zero values represent the region of interest.
+        bounding_boxes (list of tuples): List of bounding boxes, where each box is defined by 
+                                          (xmin, ymin, zmin, xmax, ymax, zmax).
+    """
+    # Step 1: Visualize the 3D mask
+    mlab.figure(bgcolor=(0, 0, 0))  # Set background to white for better visibility
+    mlab.contour3d(mask.astype(np.uint8), contours=[0.5], color=(0, 0, 1), opacity=0.3)  # Blue mask
+
+    # Step 2: Visualize the bounding boxes
+    for bbox in bounding_boxes:
+        xmin, ymin, zmin, xmax, ymax, zmax = bbox
+
+        # Get the corners of the bounding box
+        corners = np.array([
+            [xmin, ymin, zmin], [xmin, ymax, zmin], [xmax, ymin, zmin], [xmax, ymax, zmin],
+            [xmin, ymin, zmax], [xmin, ymax, zmax], [xmax, ymin, zmax], [xmax, ymax, zmax]
+        ])
+
+        # Define the edges between the corners
+        edges = [
+            (0, 1), (1, 3), (3, 2), (2, 0),  # Bottom square
+            (4, 5), (5, 7), (7, 6), (6, 4),  # Top square
+            (0, 4), (1, 5), (2, 6), (3, 7)   # Side edges
+        ]
+
+        # Draw the edges of the bounding box
+        for edge in edges:
+            start, end = corners[edge[0]], corners[edge[1]]
+            mlab.plot3d([start[0], end[0]], [start[1], end[1]], [start[2], end[2]], color=(1, 0, 0), tube_radius=0.5)
+
+    # Show the figure
+    mlab.show()
+
+def visualize_labels_and_bboxes_without_original(mask, bounding_boxes1, bounding_boxes2, bounding_boxes3):
+    """
+    Visualize 3D mask (with unique colors per label) and bounding boxes using Mayavi.
+    
+    Args:
+        mask (numpy array): 3D labeled mask where 0 = background, 1..N = object labels.
+        bounding_boxes (list of tuples): List of bounding boxes in (xmin, ymin, zmin, xmax, ymax, zmax).
+    """
+    mlab.figure(bgcolor=(0, 0, 0))  # Black background
+    
+    # Step 1: Visualize the 3D mask with unique colors
+    labels = np.unique(mask)
+    labels = labels[labels != 0]  # Skip background (label 0)
+    
+    colormap = cm.get_cmap("tab20", len(labels))  # Use a categorical colormap (up to 20 distinct colors)
+    
+    for i, lbl in enumerate(labels):
+        binary_mask = (mask == lbl).astype(np.uint8)
+        color = colormap(i)[:3]  # RGB from colormap
+        mlab.contour3d(binary_mask, contours=[0.5], color=color, opacity=1)
+    
+    # Step 2: Visualize the bounding boxes
+    for bbox in bounding_boxes1:
+        xmin, ymin, zmin, xmax, ymax, zmax = bbox
+        corners = np.array([
+            [xmin, ymin, zmin], [xmin, ymax, zmin], [xmax, ymin, zmin], [xmax, ymax, zmin],
+            [xmin, ymin, zmax], [xmin, ymax, zmax], [xmax, ymin, zmax], [xmax, ymax, zmax]
+        ])
+        edges = [
+            (0, 1), (1, 3), (3, 2), (2, 0),
+            (4, 5), (5, 7), (7, 6), (6, 4),
+            (0, 4), (1, 5), (2, 6), (3, 7)
+        ]
+        for edge in edges:
+            start, end = corners[edge[0]], corners[edge[1]]
+            mlab.plot3d([start[0], end[0]], [start[1], end[1]], [start[2], end[2]],
+                        color=(0, 1, 0), tube_radius=0.5)  # Red edges
+    # Step 2: Visualize the bounding boxes
+    for bbox in bounding_boxes2:
+        xmin, ymin, zmin, xmax, ymax, zmax = bbox
+        corners = np.array([
+            [xmin, ymin, zmin], [xmin, ymax, zmin], [xmax, ymin, zmin], [xmax, ymax, zmin],
+            [xmin, ymin, zmax], [xmin, ymax, zmax], [xmax, ymin, zmax], [xmax, ymax, zmax]
+        ])
+        edges = [
+            (0, 1), (1, 3), (3, 2), (2, 0),
+            (4, 5), (5, 7), (7, 6), (6, 4),
+            (0, 4), (1, 5), (2, 6), (3, 7)
+        ]
+        for edge in edges:
+            start, end = corners[edge[0]], corners[edge[1]]
+            mlab.plot3d([start[0], end[0]], [start[1], end[1]], [start[2], end[2]],
+                        color=(0.7, 0.4, 1), tube_radius=0.5)  # Red edges
+    # Step 2: Visualize the bounding boxes
+    for bbox in bounding_boxes3:
+        xmin, ymin, zmin, xmax, ymax, zmax = bbox
+        corners = np.array([
+            [xmin, ymin, zmin], [xmin, ymax, zmin], [xmax, ymin, zmin], [xmax, ymax, zmin],
+            [xmin, ymin, zmax], [xmin, ymax, zmax], [xmax, ymin, zmax], [xmax, ymax, zmax]
+        ])
+        edges = [
+            (0, 1), (1, 3), (3, 2), (2, 0),
+            (4, 5), (5, 7), (7, 6), (6, 4),
+            (0, 4), (1, 5), (2, 6), (3, 7)
+        ]
+        for edge in edges:
+            start, end = corners[edge[0]], corners[edge[1]]
+            mlab.plot3d([start[0], end[0]], [start[1], end[1]], [start[2], end[2]],
+                        color=(1, 0, 0), tube_radius=0.5)  # Red edges
+    mlab.show()
+    
+    
+# ================================================
+# ========   Preventing  =======================
+# ==============================================
+
+def check_confidence_uniformity(confidences, threshold_std=0.01, threshold_range=0.02):
+    """
+    Checks if the confidence values are too uniform.
+    
+    Args:
+        confidences (Tensor): shape [B, num_queries, 1] or [B, num_queries]
+        threshold_std (float): standard deviation threshold to trigger a warning
+        threshold_range (float): (max - min) threshold to trigger a warning
+    """
+    if confidences.ndim == 3:
+        confidences = confidences.squeeze(-1)  # [B, Q]
+
+    for i, conf in enumerate(confidences):  # Loop over batch
+        std = conf.std().item()
+        min_val = conf.min().item()
+        max_val = conf.max().item()
+        conf_range = max_val - min_val
+
+        if std < threshold_std or conf_range < threshold_range:
+            print(f"⚠️  Warning: Uniform confidence detected in sample {i}")
+            print(f"   → Std: {std:.6f}, Range: {conf_range:.6f}")
+            print(f"   → Confidences: {conf.cpu().detach().numpy()}")

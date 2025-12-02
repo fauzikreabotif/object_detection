@@ -11,6 +11,7 @@ import numpy as np
 import skimage.io
 import time
 from os.path import join
+import os
 from concurrent.futures import ProcessPoolExecutor
 from cupyx.scipy import ndimage as cp_ndimage
 from multiprocessing import shared_memory, current_process
@@ -164,36 +165,59 @@ def body_trunk_extraction_parallel_cupy(volume, threashold=-150, num_workers=Non
     # transfer to CPU
     return cp.asnumpy(data_gpu)
 
+#### ==========  For Bleeding dataset  ==================
+# if __name__ == "__main__":
+#     data_npz = '/mnt/d/Bleeding_DATA/split_withouthead'
+#     root_data = '/mnt/d/Bleeding_DATA/full'
+#     target = '/mnt/d/Bleeding_experiment_ObjDet/experiments/anedet_e100_sc_exp'
+#     # in_mhd_file_name = "ZA-053_001/original.mhd"
+#     dats = range(1,7)
+#     times = [] 
+#     for i in dats:
+#         print('f(fold:{i})')
+#         data_npz_i = join(data_npz, 'group_'+str(i)+'.txt')
+#         in_path_list = []
+#         with open(data_npz_i, 'r') as fp:
+#             for line in fp:
+#                 in_path_list.append(line.rstrip('\r\n'))
 
+#         for ib, bi in enumerate(in_path_list): # each case
+#             in_mhd_file_name = join(root_data, bi, "original.mhd")
+#             org_volume = skimage.io.imread(in_mhd_file_name, plugin='simpleitk')
+#             voxel_spacing = get_voxel_spacing_from_mhd(in_mhd_file_name)
+
+#             start = time.perf_counter()
+#             body_mask = body_trunk_extraction_parallel_cupy(org_volume)
+#             end = time.perf_counter()
+
+#             times.append(end-start)
+
+#             print(f"Elapsed time: {end-start:.2f} [sec]")
+
+#     times = np.array(times)
+#     np.savez(join(target, 'time_only4_bodyExtc.npz'), time = times)
+
+#     # mhd_io.export_to_mhd_and_raw("body_mask.mhd", body_mask, voxel_spacing, True)
+
+
+# =============  for fracture dataset  =======================
 if __name__ == "__main__":
-    data_npz = '/mnt/d/Bleeding_DATA/split_withouthead'
-    root_data = '/mnt/d/Bleeding_DATA/full'
-    target = '/mnt/d/Bleeding_experiment_ObjDet/experiments/anedet_e100_sc_exp'
-    # in_mhd_file_name = "ZA-053_001/original.mhd"
-    dats = range(1,7)
-    times = [] 
-    for i in dats:
-        print('f(fold:{i})')
-        data_npz_i = join(data_npz, 'group_'+str(i)+'.txt')
-        in_path_list = []
-        with open(data_npz_i, 'r') as fp:
-            for line in fp:
-                in_path_list.append(line.rstrip('\r\n'))
+    datapath = '/mnt/d/Fracture_dataset/PENGWIN'
+    list_ids = os.listdir(join(datapath,'train_images' ))
+    # validation_ids = list_ids[0:5]
+    testing_ids = list_ids[40:50]
+    # training_ids = list_ids[10:30]
+    for id_file in testing_ids: # each case
+        id_ = id_file[:-4]  # remove .mha
+        print(f"Processing : {id_}")
+        ct = skimage.io.imread(join(datapath, 'train_images', id_ + '.mha'))
+        start = time.perf_counter()
+        body_mask = body_trunk_extraction_parallel_cupy(ct).astype(np.uint8)
+        end = time.perf_counter()
 
-        for ib, bi in enumerate(in_path_list): # each case
-            in_mhd_file_name = join(root_data, bi, "original.mhd")
-            org_volume = skimage.io.imread(in_mhd_file_name, plugin='simpleitk')
-            voxel_spacing = get_voxel_spacing_from_mhd(in_mhd_file_name)
+        times = end-start
 
-            start = time.perf_counter()
-            body_mask = body_trunk_extraction_parallel_cupy(org_volume)
-            end = time.perf_counter()
-
-            times.append(end-start)
-
-            print(f"Elapsed time: {end-start:.2f} [sec]")
-
-    times = np.array(times)
-    np.savez(join(target, 'time_only4_bodyExtc.npz'), time = times)
+        print(f"Elapsed time: {end-start:.2f} [sec]")
+        np.savez(join(datapath, 'train_bodymask', id_+'_body_mask_n_time.npz'), body_mask = body_mask, time = times)
 
     # mhd_io.export_to_mhd_and_raw("body_mask.mhd", body_mask, voxel_spacing, True)

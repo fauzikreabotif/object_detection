@@ -184,7 +184,7 @@ class FullContextAggregation(nn.Module):
 
         # Concatenate all features
         # out = torch.cat([base_feat, local_feat, medium_feat, large_feat, global_feat], dim=1)
-        out = torch.cat([local_feat, medium_feat, large_feat, global_feat], dim=1)
+        out = torch.cat([ local_feat, medium_feat, large_feat, global_feat], dim=1)
         out = self.fusion(out)
 
         return out
@@ -288,10 +288,10 @@ class DetectionHead_D(nn.Module):
         # Apply softplus for size dimensions to ensure positive values
         if self.activation == 'exp':
             size = torch.exp(regression[:, :, :, :, 3:])
-        elif self.activation == 'sigmoid':
-            size = torch.sigmoid(regression[:, :, :, :, 3:])
         elif self.activation == 'softplus':
             size = torch.nn.functional.softplus(regression[:, :, :, :, 3:])
+        elif self.activation == 'sigmoid':
+            size = torch.sigmoid(regression[:, :, :, :, 3:])    
         elif self.activation == 'none':
             size = regression[:, :, :, :, 3:]
         # Concatenate center and size
@@ -316,7 +316,7 @@ class Model_anedet(nn.Module):
         if aspp:
             # self.context_aggregation = LightweightLocalAggregation(512, 512)
             self.context_aggregation = FullContextAggregation(512, 512, aspp = aspp)
-        if swinlite:
+        elif swinlite:
             self.shifted_block1 = ShiftedLocalBlock3D(512, shift=0)
             self.shifted_block2 = ShiftedLocalBlock3D(512, shift=2)
             self.shifted_block3 = ShiftedLocalBlock3D(512, shift=4)
@@ -337,7 +337,7 @@ class Model_anedet(nn.Module):
 
         if self.aspp:
             x = self.context_aggregation(x) #--->> add aggregation
-        if self.swinlite:
+        elif self.swinlite:
             x1 = self.shifted_block1(x)
             x2 = self.shifted_block2(x)
             x3 = self.shifted_block3(x)
@@ -345,13 +345,117 @@ class Model_anedet(nn.Module):
             x = self.context_fusion(x)
 
 
-        confidences, regressions = [], []
+        confidences, regressions, logvars = [], [], []
         for scale_detection in self.ScaleDetections:
-            confidence, regression = scale_detection(x)
-            confidences.append(confidence)
-            regressions.append(regression)
+            conf, reg = scale_detection(x)
+            confidences.append(conf)
+            regressions.append(reg)
             
         return confidences, regressions
+        
+class DetectionHead_uncertain(nn.Module):
+    def __init__(self, in_channels, out_channels, activation='exp'):
+        super(DetectionHead_uncertain, self).__init__()
+        self.pred = nn.Sequential(
+            CNNBlock(in_channels, in_channels),
+            CNNBlock(in_channels, out_channels)
+        )
+        self.conv_confidence = nn.Conv3d(out_channels, 1 , kernel_size=1, bias=True)
+        self.conv_regression = nn.Conv3d(out_channels, 6, kernel_size=1, bias=True)
+        self.conv_reg_logvar = nn.Conv3d(out_channels, 6, kernel_size=1, bias=True)
+        self.activation = activation
+
+    def forward(self, x):
+        x = self.pred(x)
+        confidence = self.conv_confidence(x).reshape(x.shape[0], 1, x.shape[2], x.shape[3], x.shape[4]).permute(0, 2, 3, 4, 1).contiguous()  # (batch_size, 1)
+        
+        # Regression output (center_x, center_y, center_z, width, height, depth)
+        regression = self.conv_regression(x).reshape(x.shape[0], 6, x.shape[2], x.shape[3], x.shape[4]).permute(0, 2, 3, 4, 1).contiguous() # regression parameters  # (batch_size, 6)
+        reg_logvar = self.conv_reg_logvar(x).reshape(x.shape[0], 6, x.shape[2], x.shape[3], x.shape[4]).permute(0, 2, 3, 4, 1).contiguous()
+
+        # Apply sigmoid for classification to keep them in [0, 1]
+        confidence = torch.sigmoid(confidence)
+        
+        # Apply sigmoid for center coordinates to keep them in [0, 1]
+        center = torch.sigmoid(regression[:, :, :, :, :3])
+        
+        # Apply softplus for size dimensions to ensure positive values
+        size = torch.exp(regression[:, :, :, :, 3:]) # or you can use torch.nn.functional.softplus
+        
+        # Concatenate center and size
+        regression = torch.cat([center, size], dim=4)
+
+        reg_logvar = torch.clamp(reg_logvar, min=-5.0, max=5.0)
+        
+        return confidence, regression, reg_logvar
+
+
+class Model_anedet_uncertain(nn.Module):
+    def __init__(self, in_channel_num, activation='exp', aspp = False, swinlite = False, uncertain = False):
+        super(Model_anedet_uncertain, self).__init__()
+        self.aspp=aspp
+        self.swinlite = swinlite
+        self.uncertain = uncertain
+
+        self.encoders = nn.ModuleList([
+            Encoder(in_channel_num, 64, stride= 1),
+            Encoder(64, 128, stride= 2),
+            Encoder(128, 256, stride= 2),
+            Encoder(256, 512, stride= 2)
+        ])
+        
+        # Add aggregation only here, after last encoder block
+        if aspp:
+            # self.context_aggregation = LightweightLocalAggregation(512, 512)
+            self.context_aggregation = FullContextAggregation(512, 512, aspp = aspp)
+        elif swinlite:
+            self.shifted_block1 = ShiftedLocalBlock3D(512, shift=0)
+            self.shifted_block2 = ShiftedLocalBlock3D(512, shift=2)
+            self.shifted_block3 = ShiftedLocalBlock3D(512, shift=4)
+            self.context_fusion = nn.Sequential(
+                nn.Conv3d(512, 512, kernel_size=1, bias=False),
+                nn.BatchNorm3d(512),
+                nn.ReLU(inplace=True)
+            )
+
+        if self.uncertain:
+            self.ScaleDetections = nn.ModuleList([
+                DetectionHead_uncertain(512, 256)
+            ])
+        else:
+            self.ScaleDetections = nn.ModuleList([
+                DetectionHead_D(512, 256, activation)
+                # DetectionHead_linier(512, 256)
+            ])
+
+    def forward(self, x):
+        for encoder in self.encoders:
+            x = encoder(x)
+
+        if self.aspp:
+            x = self.context_aggregation(x) #--->> add aggregation
+        elif self.swinlite:
+            x1 = self.shifted_block1(x)
+            x2 = self.shifted_block2(x)
+            x3 = self.shifted_block3(x)
+            x = x1 + x2 + x3  # Or torch.cat([...], dim=1) followed by 1×1 conv
+            x = self.context_fusion(x)
+
+
+        confidences, regressions, logvars = [], [], []
+        for scale_detection in self.ScaleDetections:
+            if self.uncertain:
+                conf, reg, logvar = scale_detection(x)
+                logvars.append(logvar)
+            else:
+                conf, reg = scale_detection(x)
+            confidences.append(conf)
+            regressions.append(reg)
+            
+        if self.uncertain:
+            return confidences, regressions, logvars
+        else:
+            return confidences, regressions
     
     
 #============ transformer
@@ -653,9 +757,6 @@ class Model_mutliscaleWithMHSA(nn.Module):
 
 
 
-
-
-# =============== Mullti -scale adopted from RT-DETR ===============
 # =============== Mullti -scale adopted from RT-DETR ===============
 
 class BasicBlock3D(nn.Module):
